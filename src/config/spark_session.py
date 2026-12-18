@@ -40,4 +40,13 @@ def create_spark_session():
     return spark
 
 
-def 
+def get_jdbc_properties():
+
+    return {
+        "url": JDBC_URL,
+        "user": db_url.username,
+        "password":db_url.password,
+        "driver":"org.postgresql.Driver",
+        "fetchsize":"5000",
+        "batchsize":"5000"
+    }
