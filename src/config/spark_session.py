@@ -5,7 +5,7 @@ from pyspark.sql import SparkSession
 
 import os
 
-load_dotenv()
+#load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
