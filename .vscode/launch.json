@@ -8,7 +8,7 @@
             "name": "Depurar conexão Spark",
             "type": "debugpy",
             "request": "launch",
-            "module": "src.transformations.test_spark_connection",
+            "module": "src.transformations.transform_silver.",
             "cwd": "${workspaceFolder}"
         }
     ]
