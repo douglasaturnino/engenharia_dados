@@ -7,7 +7,7 @@ from src.config.spark_session import (
 
 def read_silver(spark, table_name, properties):
     return (
-        spark.reasd.format("jdbc")
+        spark.read.format("jdbc")
         .option("url", properties["url"])
         .option("dbtable", f"silver.{table_name}")
         .option("user", properties["user"])
@@ -25,7 +25,7 @@ def create_surrogate_key(df, source_column, key_column):
 
 def write_gold(df, table_name, properties):
     (
-        df.coaleste(2)
+        df.repartition(2)
         .write.format("jdbc")
         .option("url", properties["url"])
         .option("dbtable", f"gold.{table_name}")
@@ -33,6 +33,7 @@ def write_gold(df, table_name, properties):
         .option("password", properties["password"])
         .option("driver", properties["driver"])
         .option("batchsize", properties["batchsize"])
+        .option("prepareThreshold", "0")
         .mode("overwrite")
         .save()
     )
@@ -63,8 +64,8 @@ def build_dim_product(products):
         "product_category_name",
         "product_name_length",
         "product_description_length",
-        "product_photos_qty"
-        "product_weight_g"
+        "product_photos_qty",
+        "product_weight_g",
         "product_length_cm",
         "product_height_cm",
         "product_width_cm"
@@ -94,12 +95,18 @@ def build_dim_seller(sellers):
 
 
 # Dimensão Data
-def build_dim_date(orders):
+def build_dim_date(orders, order_reviews):
+    purchase_dates = orders.select(
+        F.to_date("order_purchase_timestamp").alias("date")
+    )
+
+    review_dates = order_reviews.select(
+        F.to_date("review_creation_date").alias("date")
+    )
+
     dates = (
-        orders
-        .select(
-            F.to_date("order_purchase_timestamp").alias("date")
-        )
+        purchase_dates
+        .unionByName(review_dates)
         .filter(F.col("date").isNotNull())
         .distinct()
     )
@@ -121,7 +128,7 @@ def build_dim_date(orders):
 def build_fact_orders(orders,customers):
     customer_keys = customers.select(
         "customer_id",
-        "cutomer_key"
+        "customer_key"
     )
 
     return (
@@ -132,11 +139,12 @@ def build_fact_orders(orders,customers):
             F.date_format(
                 F.to_date("order_purchase_timestamp"),
                 "yyyyMMdd",
-            ).cast("interger"),
+            ).cast("integer"),
         )
         .select(
             "order_id",
             "customer_key",
+            "purchase_date_key",
             "order_status",
             "order_purchase_timestamp",
             "order_approved_at",
@@ -175,16 +183,16 @@ def build_fact_order_items(
         .select(
             "order_id",
             "customer_key",
-            "order_puchase_timestamp",
+            "order_purchase_timestamp",
         )
         .withColumn(
             "purchase_date_key",
             F.date_format(
-                F.to_date("order_puchase_timestamp"),
+                F.to_date("order_purchase_timestamp"),
                 "yyyyMMdd",
-            ).cast("interger"),
+            ).cast("integer"),
         )
-        .drop("order_puchase_timestamp")
+        .drop("order_purchase_timestamp")
     )
 
     return (
@@ -209,6 +217,109 @@ def build_fact_order_items(
         )
     )
 
+def build_fact_payments(order_payments, orders):
+    order_data = (
+        orders
+        .select(
+            "order_id",
+            "order_purchase_timestamp"
+        )
+        .withColumn(
+            "purchase_date_key",
+            F.date_format(
+                F.to_date("order_purchase_timestamp"),
+                "yyyyMMdd",
+            ).cast("integer"),
+        )
+        .drop("order_purchase_timestamp")
+    )
+    return (
+        order_payments
+        .join(order_data, on="order_id", how="left")
+        .select(
+            "order_id",
+            "payment_sequential",
+            "purchase_date_key",
+            "payment_type",
+            "payment_installments",
+            "payment_value",
+        )
+    )
+
+def build_fact_reviews(order_reviews, orders):
+    order_data = (
+        orders
+        .select(
+            "order_id",
+            "order_purchase_timestamp",
+        )
+        .withColumn(
+            "purchase_date_key",
+            F.date_format(
+                F.to_date("order_purchase_timestamp"),
+                "yyyyMMdd",
+            ).cast("integer")
+        )
+        .drop("order_purchase_timestamp")
+    )
+
+    return (
+        order_reviews
+        .join(order_data, on="order_id", how="left")
+        .withColumn(
+            "review_date_key",
+            F.date_format(
+                F.to_date("review_creation_date"),
+                "yyyyMMdd",
+            ).cast("integer"),
+        )
+        .select(
+            "review_id",
+            "order_id",
+            "purchase_date_key",
+            "review_date_key",
+            "review_score",
+            "review_comment_title",
+            "review_comment_message",
+            "review_creation_date",
+            "review_answer_timestamp",
+        )
+    )
+
+def validate_unique_key(df, columns, table_name):
+    duplicates = (
+        df.groupBy(*columns)
+        .count()
+        .filter(F.col("count") > 1)
+    )
+
+    if duplicates.limit(1).count() > 0:
+        raise ValueError(
+            f"{table_name}: existem chaves duplicadas em {columns}"
+        )
+
+def validate_not_null(df, columns, table_name):
+    for column in columns:
+        null_count = (
+            df.filter(F.col(column).isNull()).count()
+        )
+
+        if null_count > 0:
+            raise ValueError(
+                f"{table_name}: {null_count} valores nulos"
+            )
+
+def validate_relationship(df, column, table_name):
+    missing_count = (
+        df.filtter(F.col(column).isNull()).count()
+    )
+
+    if missing_count > 0:
+        raise ValueError(
+            f"{table_name}: {missing_count} registros"
+            f"sem relacionamento na coluna {column}"
+        )
+
 def run_gold_pipeline():
     spark = create_spark_session()
     properties = get_jdbc_properties()
@@ -221,6 +332,8 @@ def run_gold_pipeline():
         sellers = read_silver(spark, "sellers", properties)
         orders = read_silver(spark, "orders", properties)
         order_items = read_silver(spark, "order_items", properties)
+        order_payments = read_silver(spark, "order_payments", properties)
+        order_reviews = read_silver(spark, "order_reviews", properties)
 
 
         print("Construindo dimensões...")
@@ -228,7 +341,7 @@ def run_gold_pipeline():
         dim_customer = build_dim_customer(customer)
         dim_product = build_dim_product(products)
         dim_seller = build_dim_seller(sellers)
-        dim_date = build_dim_date(orders)
+        dim_date = build_dim_date(orders, order_reviews)
 
 
         print("Construindo fatos...")
@@ -246,6 +359,16 @@ def run_gold_pipeline():
             dim_seller,
         )
 
+        fact_payments = build_fact_payments(
+            order_payments,
+            orders
+        )
+
+        fact_reviews = build_fact_reviews(
+            order_reviews,
+            orders
+        )
+
         tables = {
             "dim_customer": dim_customer,
             "dim_product": dim_product,
@@ -253,11 +376,15 @@ def run_gold_pipeline():
             "dim_date": dim_date,
             "fact_orders": fact_orders,
             "fact_order_items": fact_order_items,
+            "fact_payments": fact_payments,
+            "fact_reviews": fact_reviews
         }
 
         for table_name, df in tables.items():
             print(f"\nValidando {table_name}...")
             print(f"Registros: {df.count():,}")
+
+            
 
             write_gold(df, table_name, properties)
 
