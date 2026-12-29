@@ -38,6 +38,7 @@ def write_gold(df, table_name, properties):
         .save()
     )
 
+
     print(f"gold.{table_name} gravada com sucesso")
 
 
@@ -380,11 +381,75 @@ def run_gold_pipeline():
             "fact_reviews": fact_reviews
         }
 
+        validate_unique_key(
+            dim_customer,
+            ["customer_id"],
+            "dim_customer"
+        )
+
+        validate_unique_key(
+            dim_product,
+            ["product_id"],
+            "dim_product"
+        )
+
+        validate_unique_key(
+            dim_seller,
+            ["seller_id"],
+            "dim_seller"
+        )
+
+        validate_unique_key(
+            fact_orders,
+            ["order_id"],
+            "fact_orders"
+        )
+
+        validate_unique_key(
+            fact_order_items,
+            ["order_id", "order_item_id"],
+            "fact_order_items"
+        )
+
+        validate_unique_key(
+            fact_payments,
+            ["order_id", "payment_sequential"],
+            "fact_payments"
+        )
+
+        validate_unique_key(
+            fact_reviews,
+            ["review_id", "order_id"],
+            "fact_reviews"
+        )
+
+        validate_not_null(
+            fact_order_items,
+            ["product_key", "seller_key"],
+            "fact_order_items"
+        )
+
+        validate_relationship(
+            fact_orders,
+            "customer_key",
+            "fact_orders"
+        )
+
+        validate_relationship(
+            fact_payments,
+            "purchase_date_key",
+            "fact_payments",
+        )
+
+        validate_relationship(
+            fact_reviews,
+            "review_date_key",
+            "fact_reviews"
+        )
+
         for table_name, df in tables.items():
             print(f"\nValidando {table_name}...")
             print(f"Registros: {df.count():,}")
-
-            
 
             write_gold(df, table_name, properties)
 
